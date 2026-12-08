@@ -16,3 +16,12 @@ output "log_group_name" {
 output "data_bucket" {
   value = aws_s3_bucket.data.bucket
 }
+
+output "schedule_name" {
+  value = module.daily_trigger.schedule_name
+}
+
+output "dlq_url" {
+  description = "Check this queue if a scheduled run failed"
+  value       = module.daily_trigger.dlq_url
+}

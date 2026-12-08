@@ -98,3 +98,16 @@ module "cost_pull" {
     DATA_BUCKET = aws_s3_bucket.data.bucket
   }
 }
+
+# ---------------------------------------------------------------------------
+# #14 Daily schedule: 9:00 am IST
+# ---------------------------------------------------------------------------
+
+module "daily_trigger" {
+  source = "../../modules/eventbridge_schedule"
+
+  name                = "${local.name_prefix}-daily-cost-pull"
+  schedule_expression = "cron(0 9 * * ? *)" # minute hour day-of-month month day-of-week year
+  timezone            = "Asia/Kolkata"
+  target_arn          = module.cost_pull.function_arn
+}
