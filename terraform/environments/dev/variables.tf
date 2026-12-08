@@ -1,0 +1,25 @@
+# Inputs for the dev environment. Defaults live here (not in a .tfvars file,
+# which .gitignore excludes) because none of these values are secret.
+
+variable "project" {
+  description = "Project name, used in resource names and tags"
+  type        = string
+  default     = "cloudguard-ai"
+}
+
+variable "environment" {
+  description = "Environment name (dev, prod)"
+  type        = string
+  default     = "dev"
+
+  validation {
+    condition     = contains(["dev", "prod"], var.environment)
+    error_message = "environment must be dev or prod."
+  }
+}
+
+variable "region" {
+  description = "AWS region for this environment"
+  type        = string
+  default     = "ap-south-1"
+}
