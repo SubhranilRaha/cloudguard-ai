@@ -1,0 +1,62 @@
+variable "function_name" {
+  description = "Name of the Lambda function"
+  type        = string
+}
+
+variable "source_dir" {
+  description = "Folder with the Python code to zip"
+  type        = string
+}
+
+variable "handler" {
+  description = "Entry point, as <file>.<function>"
+  type        = string
+  default     = "handler.lambda_handler"
+}
+
+variable "runtime" {
+  description = "Lambda runtime"
+  type        = string
+  default     = "python3.12"
+}
+
+variable "architectures" {
+  description = "arm64 (Graviton) is cheaper than x86_64 for the same work"
+  type        = list(string)
+  default     = ["arm64"]
+}
+
+variable "role_arn" {
+  description = "Execution role ARN (from the iam_lambda_role module)"
+  type        = string
+}
+
+variable "timeout" {
+  description = "Maximum run time in seconds"
+  type        = number
+  default     = 60
+}
+
+variable "memory_size" {
+  description = "Memory in MB (CPU scales with it)"
+  type        = number
+  default     = 256
+}
+
+variable "environment_variables" {
+  description = "Environment variables for the function (never secrets: those go in Secrets Manager)"
+  type        = map(string)
+  default     = {}
+}
+
+variable "log_retention_days" {
+  description = "How long CloudWatch keeps the logs"
+  type        = number
+  default     = 14
+}
+
+variable "log_level" {
+  description = "Application log level: DEBUG, INFO, WARN or ERROR"
+  type        = string
+  default     = "INFO"
+}

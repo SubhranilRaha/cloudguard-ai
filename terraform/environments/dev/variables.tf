@@ -23,3 +23,9 @@ variable "region" {
   type        = string
   default     = "ap-south-1"
 }
+
+variable "data_bucket_name" {
+  description = "Globally unique S3 bucket for cost data (no account ID in it)"
+  type        = string
+  default     = "cloudguard-ai-data-subhranil" # change if the name is taken
+}
