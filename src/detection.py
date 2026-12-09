@@ -64,6 +64,69 @@ def zscore_anomalies(
     return anomalies
 
 
+def isolation_forest_anomalies(
+    data: dict,
+    min_increase: float = DEFAULT_MIN_INCREASE,
+    contamination: float = 0.05,
+    random_state: int = 42,
+) -> list[dict]:
+    """Method 2: Isolation Forest over ALL services at once.
+
+    Each day is one point with one feature per service. The forest builds many
+    random trees that split the data; unusual days get isolated in fewer splits.
+    This can catch days where several services are a little high together,
+    which a per-service z-score can miss.
+
+    scikit-learn is imported here, not at the top of the file, so code that only
+    needs the z-score (and the Lambda zip) doesn't have to load it.
+    """
+    from sklearn.ensemble import IsolationForest
+
+    days = data["days"]
+    services = data["services"]
+    if len(days) < MIN_HISTORY:
+        return []
+
+    # Rows = days, columns = services
+    matrix = [[day["by_service"].get(s, 0.0) for s in services] for day in days]
+
+    model = IsolationForest(
+        n_estimators=200,
+        contamination=contamination,   # expected share of unusual days (about 1 in 20)
+        random_state=random_state,     # repeatable results
+    )
+    labels = model.fit_predict(matrix)       # -1 = outlier, 1 = normal
+    scores = model.score_samples(matrix)     # lower = more unusual
+
+    # Typical cost per service: the median is not pulled up by the spike itself
+    medians = {s: sorted(row[j] for row in matrix)[len(matrix) // 2] for j, s in enumerate(services)}
+
+    anomalies = []
+    for i, day in enumerate(days):
+        if labels[i] != -1:
+            continue
+
+        # The forest flags unusual days in BOTH directions; a cost guard only cares about higher spend.
+        increases = {s: day["by_service"].get(s, 0.0) - medians[s] for s in services}
+        total_increase = sum(v for v in increases.values() if v > 0)
+        if total_increase < min_increase:
+            continue
+
+        top_service = max(increases, key=increases.get)  # the service that moved the most
+        anomalies.append({
+            "date": day["date"],
+            "service": top_service,
+            "amount": round(day["by_service"].get(top_service, 0.0), 4),
+            "baseline": round(medians[top_service], 4),
+            "increase": round(total_increase, 4),
+            "score": round(float(scores[i]), 4),
+            "estimated": day["estimated"],
+            "method": "isolation_forest",
+        })
+
+    return anomalies
+
+
 def latest_anomalies(anomalies: list[dict], data: dict) -> list[dict]:
     """Keep only anomalies on the most recent day: what the daily run should act on."""
     latest = data["days"][-1]["date"]
