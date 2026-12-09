@@ -1,0 +1,10 @@
+[project]
+name = "cloudguard-ai"
+version = "0.1.0"
+description = "AWS cost guard with anomaly detection and an LLM verdict"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+# Let tests import src/ modules (detection, transform) and tests/ helpers (fake_data)
+pythonpath = ["src", "tests"]
+testpaths = ["tests"]
