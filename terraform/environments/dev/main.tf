@@ -1,12 +1,18 @@
 # dev environment: wires the reusable modules together.
 
+data "aws_caller_identity" "current" {}
+
 locals {
   name_prefix   = "${var.project}-${var.environment}" # e.g. cloudguard-ai-dev
   function_name = "${local.name_prefix}-cost-pull"
+
+  # Bedrock: e.g. apac.amazon.nova-lite-v1:0 and its ARN in our region
+  inference_profile_id  = "${var.bedrock_geo}.${var.bedrock_model}"
+  inference_profile_arn = "arn:aws:bedrock:${var.region}:${data.aws_caller_identity.current.account_id}:inference-profile/${local.inference_profile_id}"
 }
 
 # ---------------------------------------------------------------------------
-# #13 Data bucket: the Lambda saves raw/ and processed/ cost JSON here
+# Data bucket: the Lambda saves raw/ and processed/ cost JSON here
 # ---------------------------------------------------------------------------
 
 resource "aws_s3_bucket" "data" {
@@ -58,11 +64,10 @@ data "aws_iam_policy_document" "cost_pull" {
     effect  = "Allow"
     actions = ["ce:GetCostAndUsage", "cloudwatch:GetMetricStatistics"]
     # These two APIs don't support resource-level permissions, so "*" is required.
-    # Least privilege comes from allowing only these two read-only actions.
+    # The actions themselves are still limited to read-only calls.
     resources = ["*"]
   }
 
-  # Added in #13: write only to the two folders the Lambda uses
   statement {
     sid     = "WriteCostData"
     effect  = "Allow"
@@ -71,6 +76,29 @@ data "aws_iam_policy_document" "cost_pull" {
       "${aws_s3_bucket.data.arn}/raw/*",
       "${aws_s3_bucket.data.arn}/processed/*",
     ]
+  }
+
+  # #24 LLM verdict: call ONE model, and only through ONE inference profile
+  statement {
+    sid       = "InvokeInferenceProfile"
+    effect    = "Allow"
+    actions   = ["bedrock:InvokeModel"] # Converse API needs this action
+    resources = [local.inference_profile_arn]
+  }
+
+  statement {
+    sid     = "InvokeModelViaProfileOnly"
+    effect  = "Allow"
+    actions = ["bedrock:InvokeModel"]
+    # The profile may route to any APAC region, so the region is "*" ...
+    resources = ["arn:aws:bedrock:*::foundation-model/${var.bedrock_model}"]
+
+    # ... but only when the call comes through our inference profile
+    condition {
+      test     = "StringEquals"
+      variable = "bedrock:InferenceProfileArn"
+      values   = [local.inference_profile_arn]
+    }
   }
 }
 
@@ -95,7 +123,9 @@ module "cost_pull" {
   role_arn      = module.lambda_role.role_arn
 
   environment_variables = {
-    DATA_BUCKET = aws_s3_bucket.data.bucket
+    DATA_BUCKET      = aws_s3_bucket.data.bucket
+    BEDROCK_MODEL_ID = local.inference_profile_id
+    BEDROCK_REGION   = var.region
   }
 }
 
@@ -107,7 +137,7 @@ module "daily_trigger" {
   source = "../../modules/eventbridge_schedule"
 
   name                = "${local.name_prefix}-daily-cost-pull"
-  schedule_expression = "cron(0 9 * * ? *)" # minute hour day-of-month month day-of-week year
+  schedule_expression = "cron(0 9 * * ? *)"
   timezone            = "Asia/Kolkata"
   target_arn          = module.cost_pull.function_arn
 }

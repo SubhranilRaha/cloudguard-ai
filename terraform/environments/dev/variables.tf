@@ -24,6 +24,23 @@ variable "region" {
   default     = "ap-south-1"
 }
 
+variable "bedrock_model" {
+  description = "Bedrock foundation model the LLM verdict uses"
+  type        = string
+  default     = "amazon.nova-lite-v1:0"
+}
+
+variable "bedrock_geo" {
+  description = "Cross-region inference profile prefix (apac, us, eu, global)"
+  type        = string
+  default     = "apac"
+
+  validation {
+    condition     = contains(["apac", "us", "eu", "global"], var.bedrock_geo)
+    error_message = "bedrock_geo must be apac, us, eu or global."
+  }
+}
+
 variable "data_bucket_name" {
   description = "Globally unique S3 bucket for cost data (no account ID in it)"
   type        = string
