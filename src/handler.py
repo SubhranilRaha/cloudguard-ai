@@ -5,6 +5,8 @@ Runs once a day (EventBridge Scheduler, 9:00 am IST):
 2. Pulls the EstimatedCharges billing metric from CloudWatch
 3. Flattens the Cost Explorer data into a daily-by-service table
 4. Saves raw and processed JSON to the data bucket (DATA_BUCKET env variable)
+5. Detects today's spend anomalies and asks Bedrock to explain each one,
+   then saves the result as processed/anomalies_<date>.json
 
 Logs are JSON (configured on the function), so extra={...} fields become searchable keys.
 """
@@ -17,6 +19,7 @@ from datetime import date
 import boto3
 
 from cost_pull import fetch_cost_by_service, get_estimated_charges
+from pipeline import analyse
 from transform import flatten
 
 logger = logging.getLogger()
@@ -51,12 +54,28 @@ def lambda_handler(event, context):
     clean = flatten(costs)
     put_json(bucket, f"processed/daily_costs_{run_date}.json", clean)
 
+    result = analyse(clean)
+    put_json(bucket, f"processed/anomalies_{run_date}.json", result)
+    for anomaly in result["anomalies"]:
+        logger.warning(
+            "Spend anomaly",
+            extra={
+                "service": anomaly["service"],
+                "increase": anomaly["increase"],
+                "method": anomaly["method"],
+                "risk": anomaly["verdict"]["risk"],
+                "action": anomaly["verdict"]["action"],
+                "llm_ok": anomaly["verdict"]["llm_ok"],
+            },
+        )
+
     summary = {
         "run_date": run_date,
         "days": len(clean["days"]),
         "services": len(clean["services"]),
         "estimated_days": sum(day["estimated"] for day in clean["days"]),
         "charges_points": len(charges),
+        "anomalies": result["anomaly_count"],
     }
     logger.info("Cost pull complete", extra=summary)
     return {"status": "ok", **summary}
