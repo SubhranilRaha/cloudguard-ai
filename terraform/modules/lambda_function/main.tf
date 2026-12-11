@@ -1,8 +1,15 @@
-# Reusable module: a Python Lambda function packaged as a zip from a source folder,
-# with its own log group (fixed retention) and JSON structured logging.
+# Reusable module: a Python Lambda function, packaged either as a container image
+# (set image_uri) or as a zip of a source folder (set source_dir), with its own
+# log group (fixed retention) and JSON structured logging.
 
-# Zip the source folder; the hash changes whenever the code changes, which triggers a redeploy
+locals {
+  is_image = var.image_uri != null
+}
+
+# Zip packaging only: the hash changes whenever the code changes, which triggers a redeploy
 data "archive_file" "package" {
+  count = local.is_image ? 0 : 1
+
   type        = "zip"
   source_dir  = var.source_dir
   output_path = "${path.root}/build/${var.function_name}.zip" # build/ is in .gitignore
@@ -18,14 +25,19 @@ resource "aws_cloudwatch_log_group" "this" {
 resource "aws_lambda_function" "this" {
   function_name = var.function_name
   role          = var.role_arn
-  handler       = var.handler
-  runtime       = var.runtime
-  architectures = var.architectures
+  package_type  = local.is_image ? "Image" : "Zip"
+  architectures = var.architectures # must match the image's platform (arm64)
   timeout       = var.timeout
   memory_size   = var.memory_size
 
-  filename         = data.archive_file.package.output_path
-  source_code_hash = data.archive_file.package.output_base64sha256
+  # Image: the image's CMD sets the handler and the base image sets the runtime
+  image_uri = var.image_uri
+
+  # Zip: handler, runtime and the zip itself
+  handler          = local.is_image ? null : var.handler
+  runtime          = local.is_image ? null : var.runtime
+  filename         = local.is_image ? null : data.archive_file.package[0].output_path
+  source_code_hash = local.is_image ? null : data.archive_file.package[0].output_base64sha256
 
   environment {
     variables = var.environment_variables

@@ -114,16 +114,29 @@ module "lambda_role" {
 # #13 Lambda that runs the cost pull
 # ---------------------------------------------------------------------------
 
+# #27 The code ships as a container image: scikit-learn and pydantic include
+# compiled code, too big and platform-specific for a zip built on a Mac.
+module "ecr" {
+  source = "../../modules/ecr_repository"
+
+  name                 = local.function_name
+  function_name_prefix = local.name_prefix
+}
+
 module "cost_pull" {
   source = "../../modules/lambda_function"
 
   function_name = local.function_name
-  source_dir    = "${path.root}/../../../src" # repo-root/src
-  handler       = "handler.lambda_handler"
+  image_uri     = "${module.ecr.repository_url}:${var.image_tag}"
   role_arn      = module.lambda_role.role_arn
+
+  # Loading scikit-learn needs more memory than the zip did; Bedrock retries need more time
+  memory_size = 512
+  timeout     = 120
 
   environment_variables = {
     DATA_BUCKET      = aws_s3_bucket.data.bucket
+    LLM_PROVIDER     = "bedrock"
     BEDROCK_MODEL_ID = local.inference_profile_id
     BEDROCK_REGION   = var.region
   }

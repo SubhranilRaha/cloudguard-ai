@@ -3,19 +3,26 @@ variable "function_name" {
   type        = string
 }
 
-variable "source_dir" {
-  description = "Folder with the Python code to zip"
+variable "image_uri" {
+  description = "ECR image URI (<repo-url>:<tag>). Set this for a container-image function"
   type        = string
+  default     = null
+}
+
+variable "source_dir" {
+  description = "Folder with the Python code to zip (zip functions only)"
+  type        = string
+  default     = null
 }
 
 variable "handler" {
-  description = "Entry point, as <file>.<function>"
+  description = "Entry point, as <file>.<function> (zip only; an image sets it in CMD)"
   type        = string
   default     = "handler.lambda_handler"
 }
 
 variable "runtime" {
-  description = "Lambda runtime"
+  description = "Lambda runtime (zip only; an image's base image sets it)"
   type        = string
   default     = "python3.12"
 }

@@ -46,3 +46,14 @@ variable "data_bucket_name" {
   type        = string
   default     = "cloudguard-ai-data-subhranil" # change if the name is taken
 }
+
+variable "image_tag" {
+  description = "Image tag to deploy: the git commit SHA that scripts/build_and_push.sh pushed"
+  type        = string
+  # No default: every plan/apply must say which image it deploys (CI passes the commit SHA)
+
+  validation {
+    condition     = length(var.image_tag) > 0
+    error_message = "image_tag must be the tag printed by scripts/build_and_push.sh."
+  }
+}

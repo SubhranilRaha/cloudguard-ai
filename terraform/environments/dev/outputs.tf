@@ -1,8 +1,3 @@
-output "lambda_role_name" {
-  description = "IAM role the cost-pull Lambda runs as"
-  value       = module.lambda_role.role_name
-}
-
 output "function_name" {
   description = "Use with: aws lambda invoke --function-name <this> out.json"
   value       = module.cost_pull.function_name
@@ -22,6 +17,10 @@ output "schedule_name" {
 }
 
 output "dlq_url" {
-  description = "Check this queue if a scheduled run failed"
-  value       = module.daily_trigger.dlq_url
+  value = module.daily_trigger.dlq_url
+}
+
+output "ecr_repository_name" {
+  description = "Used by scripts/build_and_push.sh"
+  value       = module.ecr.repository_name
 }
