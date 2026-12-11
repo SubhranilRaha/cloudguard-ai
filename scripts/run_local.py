@@ -6,9 +6,11 @@ detectors and asks Ollama to explain each anomaly on the latest day.
     python scripts/run_local.py                                    # newest data/processed file
     python scripts/run_local.py data/fake/daily_costs_spike.json   # demo spike
     python scripts/run_local.py data/fake/daily_costs_spike.json --json
+    python scripts/run_local.py data/fake/daily_costs_spike.json --slack   # also post to Slack
 
 Needs Ollama running (the Ollama app, or `ollama serve`) with the model pulled.
 LLM_PROVIDER defaults to ollama here; set OLLAMA_MODEL to try another model.
+--slack needs SLACK_BOT_TOKEN and SLACK_CHANNEL_ID in the environment (never in a file in git).
 """
 
 import argparse
@@ -22,6 +24,7 @@ sys.path.insert(0, str(ROOT / "src"))
 os.environ.setdefault("LLM_PROVIDER", "ollama")
 
 from pipeline import analyse  # noqa: E402  (needs the path set above)
+from slack_notify import notify_anomalies  # noqa: E402
 
 
 def newest_processed_file() -> Path:
@@ -35,6 +38,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Local CloudGuard AI run with Ollama")
     parser.add_argument("file", nargs="?", help="daily_costs JSON (flatten shape)")
     parser.add_argument("--json", action="store_true", help="print the full result as JSON")
+    parser.add_argument("--slack", action="store_true", help="also post each anomaly to Slack")
     args = parser.parse_args()
 
     path = Path(args.file) if args.file else newest_processed_file()
@@ -42,6 +46,14 @@ def main() -> None:
 
     print(f"Provider: {os.environ['LLM_PROVIDER']}   File: {path.name}   Days: {len(data['days'])}")
     result = analyse(data)
+
+    if args.slack:
+        token = os.environ.get("SLACK_BOT_TOKEN")
+        channel = os.environ.get("SLACK_CHANNEL_ID")
+        if not token or not channel:
+            sys.exit("Set SLACK_BOT_TOKEN and SLACK_CHANNEL_ID first (export them in this terminal).")
+        sent = notify_anomalies(result, token, channel)
+        print(f"Posted {len(sent)} Slack message(s).")
 
     if args.json:
         print(json.dumps(result, indent=2))
