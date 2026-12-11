@@ -55,6 +55,20 @@ resource "aws_s3_bucket_lifecycle_configuration" "data" {
 }
 
 # ---------------------------------------------------------------------------
+# #29 Slack credentials: Terraform creates the secret, but NOT its value.
+# A value set in Terraform would be stored in plain text in the state file, so
+# it is set once with the AWS CLI instead. Cost: $0.40 per secret per month.
+# ---------------------------------------------------------------------------
+
+resource "aws_secretsmanager_secret" "slack" {
+  name        = "${var.project}/${var.environment}/slack" # cloudguard-ai/dev/slack
+  description = "Slack bot token, channel ID and (from #30) signing secret, as JSON"
+
+  # If deleted by mistake, it can be restored for 7 days
+  recovery_window_in_days = 7
+}
+
+# ---------------------------------------------------------------------------
 # #12 IAM role for the cost-pull Lambda (least privilege)
 # ---------------------------------------------------------------------------
 
@@ -76,6 +90,14 @@ data "aws_iam_policy_document" "cost_pull" {
       "${aws_s3_bucket.data.arn}/raw/*",
       "${aws_s3_bucket.data.arn}/processed/*",
     ]
+  }
+
+  # #29 Read the Slack secret, and only that secret (AWS-managed key: no KMS permission needed)
+  statement {
+    sid       = "ReadSlackSecret"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.slack.arn]
   }
 
   # #24 LLM verdict: call ONE model, and only through ONE inference profile
@@ -139,6 +161,7 @@ module "cost_pull" {
     LLM_PROVIDER     = "bedrock"
     BEDROCK_MODEL_ID = local.inference_profile_id
     BEDROCK_REGION   = var.region
+    SLACK_SECRET_ID  = aws_secretsmanager_secret.slack.name # the secret's name, not its value
   }
 }
 

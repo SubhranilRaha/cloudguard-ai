@@ -24,3 +24,8 @@ output "ecr_repository_name" {
   description = "Used by scripts/build_and_push.sh"
   value       = module.ecr.repository_name
 }
+
+output "slack_secret_name" {
+  description = "Set its value with: aws secretsmanager put-secret-value --secret-id <this>"
+  value       = aws_secretsmanager_secret.slack.name
+}

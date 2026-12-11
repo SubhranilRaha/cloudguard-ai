@@ -7,6 +7,11 @@ Runs once a day (EventBridge Scheduler, 9:00 am IST):
 4. Saves raw and processed JSON to the data bucket (DATA_BUCKET env variable)
 5. Detects today's spend anomalies and asks Bedrock to explain each one,
    then saves the result as processed/anomalies_<date>.json
+6. Posts one Slack alert per anomaly. The Slack token and channel come from
+   Secrets Manager (SLACK_SECRET_ID env variable), only on days with anomalies.
+
+Test event {"action": "slack_test"} only posts a test message: no Cost Explorer
+call, so it checks the secret, IAM and Slack for free.
 
 Logs are JSON (configured on the function), so extra={...} fields become searchable keys.
 """
@@ -19,7 +24,9 @@ from datetime import date
 import boto3
 
 from cost_pull import fetch_cost_by_service, get_estimated_charges
+from app_secrets import get_secret_json
 from pipeline import analyse
+from slack_notify import notify_anomalies, post_message
 from transform import flatten
 
 logger = logging.getLogger()
@@ -39,7 +46,30 @@ def put_json(bucket: str, key: str, data) -> None:
     )
 
 
+def slack_config() -> dict | None:
+    """Token and channel from Secrets Manager, or None if Slack isn't configured."""
+    secret_id = os.environ.get("SLACK_SECRET_ID")
+    if not secret_id:
+        logger.warning("SLACK_SECRET_ID not set: no Slack alerts")
+        return None
+    return get_secret_json(secret_id)
+
+
+def slack_test() -> dict:
+    """Post one plain message to prove the secret, IAM and Slack all work."""
+    slack = slack_config()
+    if slack is None:
+        return {"status": "error", "reason": "SLACK_SECRET_ID not set"}
+    message = {"text": ":white_check_mark: CloudGuard AI test: Lambda can post to this channel."}
+    post_message(slack["bot_token"], slack["channel_id"], message)
+    logger.info("Slack test message sent")
+    return {"status": "ok", "slack_test": True}
+
+
 def lambda_handler(event, context):
+    if isinstance(event, dict) and event.get("action") == "slack_test":
+        return slack_test()
+
     bucket = os.environ["DATA_BUCKET"]   # fail fast if the configuration is missing
     run_date = date.today().isoformat()  # Lambda runs in UTC; 9:00 IST is the same UTC date
 
@@ -69,6 +99,14 @@ def lambda_handler(event, context):
             },
         )
 
+    # Alert last, after all data is safely in S3. A Slack failure raises, so the run
+    # shows as failed (retries, then the dead-letter queue) instead of failing silently.
+    slack_sent = 0
+    if result["anomalies"]:
+        slack = slack_config()
+        if slack:
+            slack_sent = len(notify_anomalies(result, slack["bot_token"], slack["channel_id"]))
+
     summary = {
         "run_date": run_date,
         "days": len(clean["days"]),
@@ -76,6 +114,7 @@ def lambda_handler(event, context):
         "estimated_days": sum(day["estimated"] for day in clean["days"]),
         "charges_points": len(charges),
         "anomalies": result["anomaly_count"],
+        "slack_sent": slack_sent,
     }
     logger.info("Cost pull complete", extra=summary)
     return {"status": "ok", **summary}
