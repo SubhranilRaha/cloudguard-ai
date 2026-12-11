@@ -97,7 +97,7 @@ def test_non_json_reply_falls_back():
 def test_throttling_falls_back():
     verdict = get_verdict(ANOMALY, FakeBedrock(error=throttling_error()), MODEL_ID)
     assert verdict["llm_ok"] is False
-    assert "Bedrock error" in verdict["likely_cause"]
+    assert "LLM error" in verdict["likely_cause"]
 
 
 def test_no_anomalies_means_no_calls():

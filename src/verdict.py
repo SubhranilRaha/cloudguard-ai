@@ -1,23 +1,22 @@
-"""LLM verdict: ask Amazon Bedrock to explain each cost anomaly.
+"""LLM verdict: ask an LLM (Bedrock in AWS, Ollama locally) to explain each cost anomaly.
 
-One Converse API call per anomaly. The model must reply with JSON, which
-Pydantic validates. If Bedrock fails or the reply is not valid JSON, the
-anomaly still gets a safe fallback verdict, so an alert is never lost
-because of the LLM.
+One Converse-style call per anomaly (llm_clients.py has the backends).
+The model must reply with JSON, which Pydantic validates. If the LLM call
+fails or the reply is not valid JSON, the anomaly still gets a safe fallback
+verdict, so an alert is never lost because of the LLM.
 """
 
 import json
 import logging
-import os
 from typing import Literal
 
 from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import BaseModel, Field, ValidationError
 
+from llm_clients import LLMError, make_client
+
 logger = logging.getLogger(__name__)
 
-DEFAULT_MODEL_ID = "apac.amazon.nova-lite-v1:0"
-DEFAULT_REGION = "ap-south-1"
 MAX_TOKENS = 400        # caps reply length and cost per call
 TEMPERATURE = 0.2       # low: a verdict should be focused and repeatable
 MAX_CALLS = 5           # cost guard: at most 5 LLM calls per run
@@ -83,13 +82,13 @@ def get_verdict(anomaly: dict, client, model_id: str) -> dict:
             messages=[{"role": "user", "content": [{"text": build_prompt(anomaly)}]}],
             inferenceConfig={"maxTokens": MAX_TOKENS, "temperature": TEMPERATURE},
         )
-    except (ClientError, BotoCoreError) as err:
-        logger.warning("Bedrock call failed", extra={"error": str(err)})
-        return fallback_verdict("Bedrock error")
+    except (ClientError, BotoCoreError, LLMError) as err:
+        logger.warning("LLM call failed", extra={"error": str(err)})
+        return fallback_verdict("LLM error")
 
     usage = response.get("usage", {})
     logger.info(
-        "Bedrock verdict",
+        "LLM verdict",
         extra={
             "service": anomaly.get("service"),
             "input_tokens": usage.get("inputTokens"),
@@ -108,17 +107,14 @@ def get_verdict(anomaly: dict, client, model_id: str) -> dict:
 
 
 def explain_anomalies(anomalies: list[dict], client=None, model_id: str | None = None) -> list[dict]:
-    """Add a verdict to each anomaly, at most MAX_CALLS Bedrock calls per run."""
+    """Add a verdict to each anomaly, at most MAX_CALLS LLM calls per run."""
     if not anomalies:
         return []
 
     if client is None:
-        import boto3
-
-        client = boto3.client(
-            "bedrock-runtime", region_name=os.environ.get("BEDROCK_REGION", DEFAULT_REGION)
-        )
-    model_id = model_id or os.environ.get("BEDROCK_MODEL_ID", DEFAULT_MODEL_ID)
+        # LLM_PROVIDER picks the backend: bedrock (default, Lambda) or ollama (local)
+        client, default_model = make_client(json_schema=Verdict.model_json_schema())
+        model_id = model_id or default_model
 
     # Biggest increases first, so the cap drops the least important ones
     ranked = sorted(anomalies, key=lambda a: a.get("increase", 0), reverse=True)
