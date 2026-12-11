@@ -33,6 +33,14 @@ resource "aws_lambda_function" "this" {
   # Image: the image's CMD sets the handler and the base image sets the runtime
   image_uri = var.image_uri
 
+  # Same image, different entry point (e.g. slack_actions.lambda_handler)
+  dynamic "image_config" {
+    for_each = local.is_image && var.image_command != null ? [1] : []
+    content {
+      command = var.image_command
+    }
+  }
+
   # Zip: handler, runtime and the zip itself
   handler          = local.is_image ? null : var.handler
   runtime          = local.is_image ? null : var.runtime

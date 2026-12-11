@@ -9,6 +9,12 @@ variable "image_uri" {
   default     = null
 }
 
+variable "image_command" {
+  description = "Override the image's CMD, e.g. [\"slack_actions.lambda_handler\"] (image only)"
+  type        = list(string)
+  default     = null
+}
+
 variable "source_dir" {
   description = "Folder with the Python code to zip (zip functions only)"
   type        = string

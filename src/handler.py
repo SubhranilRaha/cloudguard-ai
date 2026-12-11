@@ -11,7 +11,8 @@ Runs once a day (EventBridge Scheduler, 9:00 am IST):
    Secrets Manager (SLACK_SECRET_ID env variable), only on days with anomalies.
 
 Test event {"action": "slack_test"} only posts a test message: no Cost Explorer
-call, so it checks the secret, IAM and Slack for free.
+call, so it checks the secret, IAM and Slack for free. Add "with_buttons": true
+to post a clearly labelled TEST alert with Approve / Reject buttons (for #30).
 
 Logs are JSON (configured on the function), so extra={...} fields become searchable keys.
 """
@@ -26,7 +27,7 @@ import boto3
 from cost_pull import fetch_cost_by_service, get_estimated_charges
 from app_secrets import get_secret_json
 from pipeline import analyse
-from slack_notify import notify_anomalies, post_message
+from slack_notify import build_message, notify_anomalies, post_message
 from transform import flatten
 
 logger = logging.getLogger()
@@ -55,12 +56,33 @@ def slack_config() -> dict | None:
     return get_secret_json(secret_id)
 
 
-def slack_test() -> dict:
-    """Post one plain message to prove the secret, IAM and Slack all work."""
+TEST_ANOMALY = {
+    "date": "TEST",
+    "service": "TEST alert (no real resource)",
+    "amount": 9.99,
+    "baseline": 1.00,
+    "increase": 8.99,
+    "method": "test",
+    "estimated": False,
+    "verdict": {
+        "likely_cause": "This is a test message to check the approval buttons.",
+        "risk": "low",
+        "suggested_action": "Click Approve or Reject; nothing in AWS will change.",
+        "action": "stop",
+        "llm_ok": True,
+    },
+}
+
+
+def slack_test(with_buttons: bool = False) -> dict:
+    """Post a test message to prove the secret, IAM and Slack all work."""
     slack = slack_config()
     if slack is None:
         return {"status": "error", "reason": "SLACK_SECRET_ID not set"}
-    message = {"text": ":white_check_mark: CloudGuard AI test: Lambda can post to this channel."}
+    if with_buttons:
+        message = build_message(TEST_ANOMALY)
+    else:
+        message = {"text": ":white_check_mark: CloudGuard AI test: Lambda can post to this channel."}
     post_message(slack["bot_token"], slack["channel_id"], message)
     logger.info("Slack test message sent")
     return {"status": "ok", "slack_test": True}
@@ -68,7 +90,7 @@ def slack_test() -> dict:
 
 def lambda_handler(event, context):
     if isinstance(event, dict) and event.get("action") == "slack_test":
-        return slack_test()
+        return slack_test(with_buttons=bool(event.get("with_buttons")))
 
     bucket = os.environ["DATA_BUCKET"]   # fail fast if the configuration is missing
     run_date = date.today().isoformat()  # Lambda runs in UTC; 9:00 IST is the same UTC date

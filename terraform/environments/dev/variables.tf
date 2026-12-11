@@ -57,3 +57,9 @@ variable "image_tag" {
     error_message = "image_tag must be the tag printed by scripts/build_and_push.sh."
   }
 }
+
+variable "slack_approvers" {
+  description = "Comma-separated Slack user IDs allowed to approve (empty = anyone in the channel)"
+  type        = string
+  default     = "U0CRMNK26CS"
+}

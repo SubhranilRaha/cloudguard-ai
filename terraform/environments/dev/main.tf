@@ -177,3 +177,72 @@ module "daily_trigger" {
   timezone            = "Asia/Kolkata"
   target_arn          = module.cost_pull.function_arn
 }
+
+# ---------------------------------------------------------------------------
+# #30 Slack button clicks: a second Lambda (same image, different entry point)
+# behind a public Function URL. Slack can't sign AWS requests, so the URL has
+# no IAM auth; the function verifies Slack's HMAC signature on every request.
+# ---------------------------------------------------------------------------
+
+locals {
+  actions_function_name = "${local.name_prefix}-slack-actions"
+}
+
+data "aws_iam_policy_document" "slack_actions" {
+  statement {
+    sid       = "ReadSlackSecret"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.slack.arn]
+  }
+}
+
+# Its own role: this function can read the Slack secret and nothing else
+# (no Cost Explorer, no S3, no Bedrock)
+module "slack_actions_role" {
+  source = "../../modules/iam_lambda_role"
+
+  role_name     = "${local.actions_function_name}-role"
+  function_name = local.actions_function_name
+  policy_json   = data.aws_iam_policy_document.slack_actions.json
+}
+
+module "slack_actions" {
+  source = "../../modules/lambda_function"
+
+  function_name = local.actions_function_name
+  image_uri     = "${module.ecr.repository_url}:${var.image_tag}"
+  image_command = ["slack_actions.lambda_handler"]
+  role_arn      = module.slack_actions_role.role_arn
+
+  memory_size = 256
+  timeout     = 10 # Slack expects an answer within 3 seconds
+
+  environment_variables = {
+    SLACK_SECRET_ID = aws_secretsmanager_secret.slack.name
+    SLACK_APPROVERS = var.slack_approvers
+  }
+}
+
+resource "aws_lambda_function_url" "slack_actions" {
+  function_name      = module.slack_actions.function_name
+  authorization_type = "NONE" # Slack signs requests itself; checked in code
+}
+
+# Since Oct 2025 a public Function URL needs BOTH permissions.
+# Both apply only through the Function URL, not to direct invokes.
+resource "aws_lambda_permission" "slack_url" {
+  statement_id           = "AllowPublicFunctionUrl"
+  action                 = "lambda:InvokeFunctionUrl"
+  function_name          = module.slack_actions.function_name
+  principal              = "*"
+  function_url_auth_type = "NONE"
+}
+
+resource "aws_lambda_permission" "slack_invoke_via_url" {
+  statement_id             = "AllowInvokeViaFunctionUrl"
+  action                   = "lambda:InvokeFunction"
+  function_name            = module.slack_actions.function_name
+  principal                = "*"
+  invoked_via_function_url = true
+}

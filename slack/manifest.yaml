@@ -1,0 +1,20 @@
+# Slack app configuration for CloudGuard AI (no secrets in here).
+# Apply in api.slack.com/apps > your app > App Manifest.
+display_information:
+  name: CloudGuard AI
+  description: AWS cost anomaly alerts with approval buttons
+features:
+  bot_user:
+    display_name: CloudGuard AI
+    always_online: false
+oauth_config:
+  scopes:
+    bot:
+      - chat:write
+settings:
+  interactivity:
+    is_enabled: true
+    request_url: <slack_actions_url from terraform output>
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

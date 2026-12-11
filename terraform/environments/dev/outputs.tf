@@ -29,3 +29,8 @@ output "slack_secret_name" {
   description = "Set its value with: aws secretsmanager put-secret-value --secret-id <this>"
   value       = aws_secretsmanager_secret.slack.name
 }
+
+output "slack_actions_url" {
+  description = "Paste into the Slack app: Interactivity & Shortcuts > Request URL"
+  value       = aws_lambda_function_url.slack_actions.function_url
+}
