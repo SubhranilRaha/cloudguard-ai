@@ -21,21 +21,41 @@ MAX_TOKENS = 400        # caps reply length and cost per call
 TEMPERATURE = 0.2       # low: a verdict should be focused and repeatable
 MAX_CALLS = 5           # cost guard: at most 5 LLM calls per run
 
-SYSTEM_PROMPT = """You are an AWS cost analyst. You get one cost anomaly as JSON.
+SYSTEM_PROMPT = """You are an AWS cost analyst. You get one daily cost anomaly as JSON.
 Reply with ONLY a JSON object, no markdown, no extra text, with exactly these keys:
-  "likely_cause":     one or two sentences on the most likely cause
-  "risk":             "low", "medium" or "high" (how bad if left running)
-  "suggested_action": one short sentence the engineer should do next
+  "likely_cause":     one or two sentences on what most likely raised the bill. Think about
+                      what AWS charges for this service (for EC2: running hours, instance
+                      count and size; for S3: storage and requests; for Lambda: invocations
+                      and duration). Don't guess at things that don't change the bill.
+  "risk":             "low", "medium" or "high": how much money is at risk if left running
+  "suggested_action": one concrete sentence: what to check or do, and where (console page,
+                      Cost Explorer filter, CLI command). Never a single word.
   "action":           one of "none", "investigate", "scale_down", "stop"
-Never suggest deleting data. If unsure, use "investigate"."""
+Never suggest deleting data. If unsure, use "investigate".
+
+Example (for a DIFFERENT service, AmazonCloudWatch; write your own reply for the
+service you are given, never copy this one):
+{"likely_cause": "Log ingestion jumped, most likely because a function started logging at DEBUG level or inside a loop.",
+ "risk": "medium",
+ "suggested_action": "In CloudWatch, open Log groups, sort by stored bytes and check which group grew yesterday.",
+ "action": "investigate"}"""
 
 
 class Verdict(BaseModel):
-    """The shape the LLM must return. Anything else is rejected."""
+    """The shape the LLM must return. Anything else is rejected.
 
-    likely_cause: str = Field(min_length=1, max_length=500)
-    risk: Literal["low", "medium", "high"]
-    suggested_action: str = Field(min_length=1, max_length=300)
+    The descriptions also go to Ollama inside the JSON schema, which guides small models.
+    """
+
+    likely_cause: str = Field(
+        min_length=10, max_length=500,
+        description="One or two sentences on what most likely raised the bill",
+    )
+    risk: Literal["low", "medium", "high"] = Field(description="Money at risk if left running")
+    suggested_action: str = Field(
+        min_length=15, max_length=300,
+        description="One concrete sentence: what to check or do, and where",
+    )
     action: Literal["none", "investigate", "scale_down", "stop"]
 
 

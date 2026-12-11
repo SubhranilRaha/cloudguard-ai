@@ -122,3 +122,9 @@ def test_missing_key_falls_back(missing):
     reply = {k: v for k, v in GOOD_REPLY.items() if k != missing}
     verdict = get_verdict(ANOMALY, FakeBedrock(json.dumps(reply)), MODEL_ID)
     assert verdict["llm_ok"] is False
+
+
+def test_one_word_suggested_action_falls_back():
+    lazy = {**GOOD_REPLY, "suggested_action": "investigate"}
+    verdict = get_verdict(ANOMALY, FakeBedrock(json.dumps(lazy)), MODEL_ID)
+    assert verdict["llm_ok"] is False
