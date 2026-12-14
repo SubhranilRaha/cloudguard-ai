@@ -113,3 +113,28 @@ def test_non_approver_gets_403(setup, monkeypatch):
 
 def test_signed_but_malformed_body_gets_400(setup):
     assert lambda_handler(event("payload=not-json"), None)["statusCode"] == 400
+
+
+def test_decision_is_stored_once(setup, monkeypatch):
+    from approvals import ApprovalStore
+    from test_approvals import FakeTable
+
+    store = ApprovalStore("t", table=FakeTable())
+    store.create_pending({**VALUE, "verdict": {"action": "stop"}})
+    monkeypatch.setattr(slack_actions, "approval_store", lambda: store)
+
+    assert lambda_handler(event(click_body("approve", "U1")), None)["statusCode"] == 200
+    assert lambda_handler(event(click_body("reject", "U2")), None)["statusCode"] == 200
+
+    item = store.table.items["2026-12-10#EC2"]
+    assert item["status"] == "approved" and item["decided_by"] == "U1"
+    assert "Approved" in setup[0] and "Already *approved*" in setup[1]
+
+
+def test_unknown_alert_is_reported(setup, monkeypatch):
+    from approvals import ApprovalStore
+    from test_approvals import FakeTable
+
+    monkeypatch.setattr(slack_actions, "approval_store", lambda: ApprovalStore("t", table=FakeTable()))
+    assert lambda_handler(event(click_body()), None)["statusCode"] == 200
+    assert "isn't in the approvals table" in setup[0]

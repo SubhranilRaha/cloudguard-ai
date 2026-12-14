@@ -9,6 +9,8 @@ Runs once a day (EventBridge Scheduler, 9:00 am IST):
    then saves the result as processed/anomalies_<date>.json
 6. Posts one Slack alert per anomaly. The Slack token and channel come from
    Secrets Manager (SLACK_SECRET_ID env variable), only on days with anomalies.
+   Anomalies that need approval are recorded as "pending" in DynamoDB first
+   (APPROVALS_TABLE); one a human already decided is not posted again.
 
 Test event {"action": "slack_test"} only posts a test message: no Cost Explorer
 call, so it checks the secret, IAM and Slack for free. Add "with_buttons": true
@@ -20,14 +22,16 @@ Logs are JSON (configured on the function), so extra={...} fields become searcha
 import json
 import logging
 import os
+import time
 from datetime import date
 
 import boto3
 
 from cost_pull import fetch_cost_by_service, get_estimated_charges
 from app_secrets import get_secret_json
+from approvals import PENDING, ApprovalStore
 from pipeline import analyse
-from slack_notify import build_message, notify_anomalies, post_message
+from slack_notify import ACTIONS_NEEDING_APPROVAL, build_message, notify_anomalies, post_message
 from transform import flatten
 
 logger = logging.getLogger()
@@ -57,7 +61,7 @@ def slack_config() -> dict | None:
 
 
 TEST_ANOMALY = {
-    "date": "TEST",
+    "date": "TEST",  # replaced with TEST-<time> so each test alert is a new approval
     "service": "TEST alert (no real resource)",
     "amount": 9.99,
     "baseline": 1.00,
@@ -74,13 +78,37 @@ TEST_ANOMALY = {
 }
 
 
+def approval_store() -> ApprovalStore | None:
+    """The approvals table, or None if APPROVALS_TABLE isn't set."""
+    name = os.environ.get("APPROVALS_TABLE")
+    return ApprovalStore(name) if name else None
+
+
+def alerts_to_post(anomalies: list[dict], store: ApprovalStore | None) -> list[dict]:
+    """Record approval-needing anomalies as pending; drop ones already decided."""
+    to_post = []
+    for anomaly in anomalies:
+        if store and anomaly["verdict"]["action"] in ACTIONS_NEEDING_APPROVAL:
+            status = store.create_pending(anomaly)
+            if status != PENDING:
+                logger.info("Already decided, not asking again",
+                            extra={"service": anomaly["service"], "status": status})
+                continue
+        to_post.append(anomaly)
+    return to_post
+
+
 def slack_test(with_buttons: bool = False) -> dict:
     """Post a test message to prove the secret, IAM and Slack all work."""
     slack = slack_config()
     if slack is None:
         return {"status": "error", "reason": "SLACK_SECRET_ID not set"}
     if with_buttons:
-        message = build_message(TEST_ANOMALY)
+        anomaly = {**TEST_ANOMALY, "date": f"TEST-{int(time.time())}"}
+        store = approval_store()
+        if store:
+            store.create_pending(anomaly)
+        message = build_message(anomaly)
     else:
         message = {"text": ":white_check_mark: CloudGuard AI test: Lambda can post to this channel."}
     post_message(slack["bot_token"], slack["channel_id"], message)
@@ -127,7 +155,8 @@ def lambda_handler(event, context):
     if result["anomalies"]:
         slack = slack_config()
         if slack:
-            slack_sent = len(notify_anomalies(result, slack["bot_token"], slack["channel_id"]))
+            to_post = alerts_to_post(result["anomalies"], approval_store())
+            slack_sent = len(notify_anomalies({"anomalies": to_post}, slack["bot_token"], slack["channel_id"]))
 
     summary = {
         "run_date": run_date,

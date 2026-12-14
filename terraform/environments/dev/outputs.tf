@@ -34,3 +34,7 @@ output "slack_actions_url" {
   description = "Paste into the Slack app: Interactivity & Shortcuts > Request URL"
   value       = aws_lambda_function_url.slack_actions.function_url
 }
+
+output "approvals_table" {
+  value = aws_dynamodb_table.approvals.name
+}

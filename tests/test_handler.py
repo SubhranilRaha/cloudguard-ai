@@ -96,3 +96,22 @@ def test_secret_is_fetched_once_per_container():
     assert app_secrets.get_secret_json("s", client=fake) == SECRET
     assert app_secrets.get_secret_json("s", client=fake) == SECRET
     assert fake.calls == 1
+
+
+def test_decided_anomaly_is_not_posted_again(fake_run, monkeypatch):
+    from approvals import ApprovalStore
+    from test_approvals import FakeTable
+
+    use, posted = fake_run
+    data = month(spike_index=29)
+    use(data)
+    store = ApprovalStore("t", table=FakeTable())
+    monkeypatch.setattr(handler, "approval_store", lambda: store)
+
+    first = handler.lambda_handler({}, None)              # GOOD_REPLY proposes "stop"
+    assert first["slack_sent"] == 1
+    key = next(iter(store.table.items))
+    store.decide(key, "reject", "U1")
+
+    second = handler.lambda_handler({}, None)             # retry or re-run the same day
+    assert second["slack_sent"] == 0

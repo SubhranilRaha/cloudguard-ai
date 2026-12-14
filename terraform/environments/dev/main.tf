@@ -69,6 +69,33 @@ resource "aws_secretsmanager_secret" "slack" {
 }
 
 # ---------------------------------------------------------------------------
+# #31 Approval state: one item per anomaly that needs a decision.
+# On-demand billing: a handful of writes a month costs effectively nothing.
+# ---------------------------------------------------------------------------
+
+resource "aws_dynamodb_table" "approvals" {
+  name         = "${local.name_prefix}-approvals"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "anomaly_id" # "<date>#<service>"
+
+  attribute {
+    name = "anomaly_id"
+    type = "S"
+  }
+
+  # DynamoDB deletes items after expires_at (free): approvals kept for 90 days
+  ttl {
+    attribute_name = "expires_at"
+    enabled        = true
+  }
+
+  # Restore to any second in the last 35 days if something overwrites the table
+  point_in_time_recovery {
+    enabled = true
+  }
+}
+
+# ---------------------------------------------------------------------------
 # #12 IAM role for the cost-pull Lambda (least privilege)
 # ---------------------------------------------------------------------------
 
@@ -90,6 +117,14 @@ data "aws_iam_policy_document" "cost_pull" {
       "${aws_s3_bucket.data.arn}/raw/*",
       "${aws_s3_bucket.data.arn}/processed/*",
     ]
+  }
+
+  # #31 Record new pending approvals (and read them back on a re-run)
+  statement {
+    sid       = "WritePendingApprovals"
+    effect    = "Allow"
+    actions   = ["dynamodb:PutItem", "dynamodb:GetItem"]
+    resources = [aws_dynamodb_table.approvals.arn]
   }
 
   # #29 Read the Slack secret, and only that secret (AWS-managed key: no KMS permission needed)
@@ -162,6 +197,7 @@ module "cost_pull" {
     BEDROCK_MODEL_ID = local.inference_profile_id
     BEDROCK_REGION   = var.region
     SLACK_SECRET_ID  = aws_secretsmanager_secret.slack.name # the secret's name, not its value
+    APPROVALS_TABLE  = aws_dynamodb_table.approvals.name
   }
 }
 
@@ -195,10 +231,18 @@ data "aws_iam_policy_document" "slack_actions" {
     actions   = ["secretsmanager:GetSecretValue"]
     resources = [aws_secretsmanager_secret.slack.arn]
   }
+
+  # #31 Record the decision (conditional update) and read it back
+  statement {
+    sid       = "RecordDecisions"
+    effect    = "Allow"
+    actions   = ["dynamodb:UpdateItem", "dynamodb:GetItem"]
+    resources = [aws_dynamodb_table.approvals.arn]
+  }
 }
 
-# Its own role: this function can read the Slack secret and nothing else
-# (no Cost Explorer, no S3, no Bedrock)
+# Its own role: this function can read the Slack secret and update approvals,
+# nothing else (no Cost Explorer, no S3, no Bedrock)
 module "slack_actions_role" {
   source = "../../modules/iam_lambda_role"
 
@@ -221,6 +265,7 @@ module "slack_actions" {
   environment_variables = {
     SLACK_SECRET_ID = aws_secretsmanager_secret.slack.name
     SLACK_APPROVERS = var.slack_approvers
+    APPROVALS_TABLE = aws_dynamodb_table.approvals.name
   }
 }
 

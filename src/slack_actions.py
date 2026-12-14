@@ -8,8 +8,9 @@ request must prove it came from Slack:
   3. optional allow-list of Slack user IDs who may approve (SLACK_APPROVERS)
 Anything else gets 401/403 and is logged.
 
-On a valid click it records the decision in the logs (DynamoDB from #31) and
-replaces the Slack message so the buttons can't be clicked twice. Approving
+On a valid click it records the decision in DynamoDB (only if still pending,
+so a decision can't be changed or made twice) and replaces the Slack message
+so the buttons disappear. Approving
 does not touch any AWS resource: the hard-cap step (#32) does that, dry-run first.
 """
 
@@ -25,6 +26,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 from app_secrets import get_secret_json
+from approvals import ApprovalStore, anomaly_id
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -98,6 +100,19 @@ def outcome_text(click: dict) -> str:
     )
 
 
+def approval_store() -> ApprovalStore | None:
+    name = os.environ.get("APPROVALS_TABLE")
+    return ApprovalStore(name) if name else None
+
+
+def not_changed_text(item: dict) -> str:
+    if not item:
+        return (":warning: This alert isn't in the approvals table (too old, or sent before "
+                "approvals were stored). No action taken.")
+    return (f":information_source: Already *{item['status']}* by <@{item.get('decided_by', '?')}> "
+            f"at {item.get('decided_at', '?')}. Nothing changed.")
+
+
 def lambda_handler(event, context):
     headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
     body = raw_body(event)
@@ -126,6 +141,15 @@ def lambda_handler(event, context):
     if approvers and click["user_id"] not in approvers:
         logger.warning("Click from a user who is not an approver", extra={"user_id": click["user_id"]})
         return respond(403, "not an approver")
+
+    store = approval_store()
+    if store:
+        changed, item = store.decide(anomaly_id(click["anomaly"]), click["decision"], click["user_id"])
+        if not changed:
+            logger.info("Click on an alert that is already decided or unknown",
+                        extra={"user_id": click["user_id"], "status": item.get("status")})
+            update_message(click["response_url"], not_changed_text(item))
+            return respond(200)
 
     logger.info(
         "Approval decision",
