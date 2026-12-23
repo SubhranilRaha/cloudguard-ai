@@ -19,3 +19,9 @@ variable "data_bucket_name" {
   type        = string
   default     = "cloudguard-ai-data-subhranil"
 }
+
+variable "github_subject" {
+  description = "owner@ID/repo@ID as GitHub puts it in the OIDC sub claim (IDs never change, unlike names)"
+  type        = string
+  default     = "SubhranilRaha@82709110/cloudguard-ai@1483173403"
+}
