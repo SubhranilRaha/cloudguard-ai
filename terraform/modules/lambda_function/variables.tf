@@ -73,3 +73,9 @@ variable "log_level" {
   type        = string
   default     = "INFO"
 }
+
+variable "system_log_level" {
+  description = "Lambda platform log level. INFO keeps the per-invoke platform.report (duration, max memory, init time)"
+  type        = string
+  default     = "INFO"
+}
