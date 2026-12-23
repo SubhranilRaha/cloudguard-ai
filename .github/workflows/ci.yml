@@ -1,0 +1,135 @@
+# CI for CloudGuard AI: runs on every pull request to main and on every push to main.
+#   python     ruff lint + pytest (all AWS calls are faked, so no credentials)
+#   terraform  fmt, validate, tflint, checkov (static: no credentials)
+#   plan       terraform plan for dev, on pull requests only, with a READ-ONLY role
+#              assumed through GitHub OIDC (no AWS keys stored in GitHub)
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Least privilege by default; the plan job asks for the OIDC token itself
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older run
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TF_VERSION: "1.17.2" 
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  python:
+    name: Python lint and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12" # same as the Lambda image
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Lint (ruff)
+        run: ruff check src tests scripts
+
+      - name: Tests (pytest)
+        run: pytest -q
+
+  terraform:
+    name: Terraform fmt, validate, tflint, checkov
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Format check
+        run: terraform fmt -check -recursive terraform
+
+      - name: Validate every root (no backend, no credentials)
+        run: |
+          for dir in terraform/bootstrap terraform/environments/dev terraform/ci; do
+            echo "::group::$dir"
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+            echo "::endgroup::"
+          done
+
+      - uses: terraform-linters/setup-tflint@v4
+
+      - name: tflint
+        run: |
+          tflint --init
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl"
+
+      - name: checkov (security scan; reports only for now)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: terraform
+          framework: terraform
+          quiet: true       # list failed checks only
+          soft_fail: true   # don't block yet: findings are reviewed and fixed or skipped with a reason
+
+  plan:
+    name: Terraform plan (dev)
+    # Pull requests from this repo only: forks get no OIDC token or secrets
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [python, terraform]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets the job ask GitHub for an OIDC token to exchange for AWS credentials
+    defaults:
+      run:
+        working-directory: terraform/environments/dev
+    env:
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }} # a secret, so the account ID isn't in this file
+          role-session-name: gha-plan-${{ github.run_id }}
+          aws-region: ap-south-1
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Init
+        run: terraform init -input=false
+
+      # The full plan prints ARNs (with the account ID) and logs are public on a
+      # public repo, so only the summary and the list of changed resources are shown.
+      # -lock=false: a plan writes nothing, and the role can't write the lock file.
+      - name: Plan (summary only)
+        run: |
+          if ! terraform plan -input=false -lock=false -no-color \
+                 -var "image_tag=${HEAD_SHA::7}" -out=tfplan > plan.log 2>&1; then
+            echo "Plan failed. Last lines (account IDs masked):"
+            tail -n 25 plan.log | sed -E 's/[0-9]{12}/************/g'
+            exit 1
+          fi
+          {
+            echo "### Terraform plan: dev"
+            echo '```'
+            terraform show -no-color tfplan | grep -E '^  # ' | sed -E 's/[0-9]{12}/************/g' || true
+            terraform show -no-color tfplan | grep -E '^(Plan:|No changes)' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          terraform show -no-color tfplan | grep -E '^(Plan:|No changes)' || true
