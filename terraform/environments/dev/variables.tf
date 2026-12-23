@@ -63,3 +63,14 @@ variable "slack_approvers" {
   type        = string
   default     = "U0CRMNK26CS"
 }
+
+variable "hard_cap_mode" {
+  description = "dry_run (default: report only) or enforce (really stop / scale down tagged resources)"
+  type        = string
+  default     = "dry_run"
+
+  validation {
+    condition     = contains(["dry_run", "enforce"], var.hard_cap_mode)
+    error_message = "hard_cap_mode must be dry_run or enforce."
+  }
+}

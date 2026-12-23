@@ -92,7 +92,7 @@ def outcome_text(click: dict) -> str:
         return (
             f":white_check_mark: *Approved* by <@{click['user_id']}> at {when}: "
             f"*{a['action']}* for {a['service']} (anomaly on {a['date']}, +${a['increase']:.2f}). "
-            "It will run as a dry-run first."
+            "It runs as a dry-run first; the report follows in this channel."
         )
     return (
         f":x: *Rejected* by <@{click['user_id']}> at {when}: no action for "
@@ -111,6 +111,20 @@ def not_changed_text(item: dict) -> str:
                 "approvals were stored). No action taken.")
     return (f":information_source: Already *{item['status']}* by <@{item.get('decided_by', '?')}> "
             f"at {item.get('decided_at', '?')}. Nothing changed.")
+
+
+def start_hard_cap(key: str) -> None:
+    """Hand the approved item to the hard-cap Lambda (async: Slack needs an answer in 3 s)."""
+    function = os.environ.get("HARD_CAP_FUNCTION")
+    if not function:
+        return
+    import boto3
+
+    boto3.client("lambda").invoke(
+        FunctionName=function,
+        InvocationType="Event",                       # fire and forget
+        Payload=json.dumps({"anomaly_id": key}).encode("utf-8"),
+    )
 
 
 def lambda_handler(event, context):
@@ -161,4 +175,6 @@ def lambda_handler(event, context):
         },
     )
     update_message(click["response_url"], outcome_text(click))
+    if click["decision"] == "approve" and store:
+        start_hard_cap(anomaly_id(click["anomaly"]))
     return respond(200)

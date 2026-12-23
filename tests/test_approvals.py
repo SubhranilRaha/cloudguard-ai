@@ -27,9 +27,16 @@ class FakeTable:
         item = self.items.get(Key["anomaly_id"])
         return {"Item": dict(item)} if item else {}
 
-    def update_item(self, Key, ExpressionAttributeValues, **kwargs):
+    def update_item(self, Key, ExpressionAttributeValues, ExpressionAttributeNames=None, **kwargs):
         item = self.items.get(Key["anomaly_id"])
-        if not item or item["status"] != ExpressionAttributeValues[":pending"]:
+        values = ExpressionAttributeValues
+        if ":approved" in values:                       # record_run
+            if not item or item["status"] != values[":approved"]:
+                raise condition_failed()
+            item.update({ExpressionAttributeNames["#t"]: values[":at"],
+                         "last_mode": values[":mode"], "last_result": values[":result"]})
+            return {"Attributes": dict(item)}
+        if not item or item["status"] != values[":pending"]:
             raise condition_failed()
         item.update(status=ExpressionAttributeValues[":new"],
                     decided_by=ExpressionAttributeValues[":user"],
@@ -80,3 +87,16 @@ def test_second_click_does_not_change_the_decision():
 def test_unknown_anomaly():
     changed, item = store().decide("nope#nothing", "approve", "U1")
     assert not changed and item == {}
+
+
+def test_record_run_only_on_approved():
+    import pytest
+    s = store()
+    s.create_pending(STOP)
+    key = anomaly_id(STOP)
+    with pytest.raises(ClientError):
+        s.record_run(key, enforce=False, result="x")          # still pending
+    s.decide(key, "approve", "U1")
+    s.record_run(key, enforce=False, result="would stop i-1")
+    item = s.get(key)
+    assert item["last_mode"] == "dry_run" and "dry_run_at" in item and "executed_at" not in item

@@ -239,6 +239,15 @@ data "aws_iam_policy_document" "slack_actions" {
     actions   = ["dynamodb:UpdateItem", "dynamodb:GetItem"]
     resources = [aws_dynamodb_table.approvals.arn]
   }
+
+  # #32 Hand an approved item to the hard cap. This public-facing function can't
+  # touch EC2 itself: it can only start the hard-cap function.
+  statement {
+    sid       = "StartHardCap"
+    effect    = "Allow"
+    actions   = ["lambda:InvokeFunction"]
+    resources = [module.hard_cap.function_arn]
+  }
 }
 
 # Its own role: this function can read the Slack secret and update approvals,
@@ -264,8 +273,9 @@ module "slack_actions" {
 
   environment_variables = {
     SLACK_SECRET_ID = aws_secretsmanager_secret.slack.name
-    SLACK_APPROVERS = var.slack_approvers
-    APPROVALS_TABLE = aws_dynamodb_table.approvals.name
+    SLACK_APPROVERS   = var.slack_approvers
+    APPROVALS_TABLE   = aws_dynamodb_table.approvals.name
+    HARD_CAP_FUNCTION = module.hard_cap.function_name
   }
 }
 
@@ -290,4 +300,91 @@ resource "aws_lambda_permission" "slack_invoke_via_url" {
   function_name            = module.slack_actions.function_name
   principal                = "*"
   invoked_via_function_url = true
+}
+
+# ---------------------------------------------------------------------------
+# #32 Hard cap: carries out APPROVED actions. Dry-run unless hard_cap_mode is
+# "enforce", and IAM only lets it touch resources tagged CloudGuard=allow.
+# ---------------------------------------------------------------------------
+
+locals {
+  hard_cap_function_name = "${local.name_prefix}-hard-cap"
+}
+
+data "aws_iam_policy_document" "hard_cap" {
+  statement {
+    sid       = "ReadAndRecordApprovals"
+    effect    = "Allow"
+    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+    resources = [aws_dynamodb_table.approvals.arn]
+  }
+
+  statement {
+    sid       = "ReadSlackSecret"
+    effect    = "Allow"
+    actions   = ["secretsmanager:GetSecretValue"]
+    resources = [aws_secretsmanager_secret.slack.arn]
+  }
+
+  # Describe calls don't support resource-level permissions, so "*" (read-only)
+  statement {
+    sid       = "FindResources"
+    effect    = "Allow"
+    actions   = ["ec2:DescribeInstances", "autoscaling:DescribeAutoScalingGroups"]
+    resources = ["*"]
+  }
+
+  # Stop ONLY instances tagged CloudGuard=allow (also used by DryRun=True)
+  statement {
+    sid       = "StopOptedInInstances"
+    effect    = "Allow"
+    actions   = ["ec2:StopInstances"]
+    resources = ["arn:aws:ec2:${var.region}:${data.aws_caller_identity.current.account_id}:instance/*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/CloudGuard"
+      values   = ["allow"]
+    }
+  }
+
+  # Resize ONLY Auto Scaling groups tagged CloudGuard=allow
+  statement {
+    sid       = "ScaleOptedInGroups"
+    effect    = "Allow"
+    actions   = ["autoscaling:SetDesiredCapacity"]
+    resources = ["*"]
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:ResourceTag/CloudGuard"
+      values   = ["allow"]
+    }
+  }
+}
+
+module "hard_cap_role" {
+  source = "../../modules/iam_lambda_role"
+
+  role_name     = "${local.hard_cap_function_name}-role"
+  function_name = local.hard_cap_function_name
+  policy_json   = data.aws_iam_policy_document.hard_cap.json
+}
+
+module "hard_cap" {
+  source = "../../modules/lambda_function"
+
+  function_name = local.hard_cap_function_name
+  image_uri     = "${module.ecr.repository_url}:${var.image_tag}"
+  image_command = ["hard_cap.lambda_handler"]
+  role_arn      = module.hard_cap_role.role_arn
+
+  memory_size = 256
+  timeout     = 60
+
+  environment_variables = {
+    HARD_CAP_MODE   = var.hard_cap_mode
+    APPROVALS_TABLE = aws_dynamodb_table.approvals.name
+    SLACK_SECRET_ID = aws_secretsmanager_secret.slack.name
+  }
 }

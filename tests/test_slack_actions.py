@@ -138,3 +138,22 @@ def test_unknown_alert_is_reported(setup, monkeypatch):
     monkeypatch.setattr(slack_actions, "approval_store", lambda: ApprovalStore("t", table=FakeTable()))
     assert lambda_handler(event(click_body()), None)["statusCode"] == 200
     assert "isn't in the approvals table" in setup[0]
+
+
+def test_approve_starts_hard_cap_but_reject_does_not(setup, monkeypatch):
+    from approvals import ApprovalStore
+    from test_approvals import FakeTable
+
+    store = ApprovalStore("t", table=FakeTable())
+    store.create_pending({**VALUE, "verdict": {"action": "stop"}})
+    store.create_pending({**VALUE, "service": "S3", "verdict": {"action": "stop"}})
+    monkeypatch.setattr(slack_actions, "approval_store", lambda: store)
+    started = []
+    monkeypatch.setattr(slack_actions, "start_hard_cap", started.append)
+
+    lambda_handler(event(click_body("approve")), None)
+    assert started == ["2026-12-10#EC2"]
+
+    payload_reject = click_body("reject").replace("EC2", "S3")
+    lambda_handler(event(payload_reject), None)
+    assert started == ["2026-12-10#EC2"]

@@ -4,6 +4,7 @@
   status      pending | approved | rejected
   action      stop | scale_down            (what the LLM proposed)
   increase, created_at, decided_by, decided_at
+  dry_run_at / executed_at, last_mode, last_result   (written by the hard cap, #32)
   expires_at  epoch seconds: DynamoDB TTL deletes the item after 90 days (free)
 
 Both writes are conditional, so state can only move pending -> approved/rejected
@@ -86,3 +87,21 @@ class ApprovalStore:
             if not _is_condition_failure(err):
                 raise
         return False, self.table.get_item(Key={"anomaly_id": key}).get("Item", {})
+
+    def get(self, key: str) -> dict:
+        return self.table.get_item(Key={"anomaly_id": key}).get("Item", {})
+
+    def record_run(self, key: str, enforce: bool, result: str) -> None:
+        """Note a hard-cap run on an APPROVED item (dry_run_at or executed_at)."""
+        self.table.update_item(
+            Key={"anomaly_id": key},
+            UpdateExpression="SET #t = :at, last_mode = :mode, last_result = :result",
+            ConditionExpression="#s = :approved",       # never on a pending or rejected item
+            ExpressionAttributeNames={"#s": "status", "#t": "executed_at" if enforce else "dry_run_at"},
+            ExpressionAttributeValues={
+                ":at": _now(),
+                ":mode": "enforce" if enforce else "dry_run",
+                ":result": result[:1000],
+                ":approved": APPROVED,
+            },
+        )
