@@ -72,3 +72,9 @@ the threshold.
 
 Notes: some costs can't carry the project tag (Cost Explorer API calls, Bedrock
 on-demand tokens), so the whole-account figure is the honest upper bound.
+
+| Duration, full daily run, first run in a new container | 27.9 s (1 run) | 2026-12-23 | `scripts/metrics/lambda_reports.py` (platform.report); includes the first import of scikit-learn from the container image |
+| Duration, full daily run, warm container | 2.5 s (1 run) | 2026-12-23 | same |
+| Cold-start init duration | 1.5 s (1,548 ms, 1 cold start) | 2026-12-23 | same, `initDurationMs` |
+| Max memory used | 271 MB of 512 MB | 2026-12-23 | same, `maxMemoryUsedMB` |
+| Scheduled run finished after the 09:00 IST trigger | TBD | TBD | same, report time minus 03:30 UTC (from 24 Dec onwards) |
