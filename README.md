@@ -12,6 +12,8 @@ reusable Terraform modules, and a CI/CD pipeline with no stored AWS keys.
 
 ---
 
+![CloudGuard AI demo: anomaly, Bedrock verdict, Slack approval, dry-run report](docs/images/demo.gif)
+
 ## What it does
 
 1. **Pulls cost data** once a day: Cost Explorer (daily cost by service, last 30 days)
