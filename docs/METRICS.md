@@ -10,10 +10,15 @@ Nova Lite through the APAC cross-region inference profile.
 
 | Metric | Value | Date | Method |
 |---|---|---|---|
-| Automated tests | TBD | TBD | `pytest -q` (last line) |
-| Line coverage of `src/` | TBD | TBD | `pytest --cov=src --cov-report=term -q` (TOTAL row) |
-| PR check duration (median of last runs) | TBD | TBD | `gh run list --workflow ci.yml --event pull_request` (startedAt to updatedAt) |
-| Checkov results | TBD passed, TBD failed, TBD skipped | TBD | `docker run bridgecrew/checkov -d terraform --framework terraform --compact` |
+| Automated tests | 81 (all passing) | 2026-12-23 | `pytest -q` (last line) |
+| Line coverage of `src/` | 86% (502 of 585 statements) | 2026-12-23 | `pytest --cov=src --cov-report=term -q` (TOTAL row), Python 3.14 locally |
+| PR check duration (median of last runs) | 2.0 min (2 green PR runs) | 2026-12-23 | `gh run list --workflow ci.yml --event pull_request` (startedAt to updatedAt) |
+| Checkov results | 296 passed, 45 failed, 0 skipped (report-only in CI) | 2026-12-23 | `docker run bridgecrew/checkov -d terraform --framework terraform --compact --quiet` |
+
+Coverage by file: `pipeline.py` 100%, `detection.py` 98%, `verdict.py` 96%,
+`slack_notify.py` 95%, `slack_actions.py` 92%, `handler.py` 91%, `hard_cap.py` 91%,
+`approvals.py` 90%, `llm_clients.py` 90%, `app_secrets.py` 85%, `cost_pull.py` 36%,
+`transform.py` 26%.
 
 ## Lambda (cost-pull)
 
@@ -23,40 +28,47 @@ Nova Lite through the APAC cross-region inference profile.
 | Cold-start init duration (median) | TBD | TBD | same, `initDurationMs` on cold starts |
 | Max memory used | TBD of 512 MB | TBD | same, `maxMemoryUsedMB` |
 | Scheduled run finished after the 09:00 IST trigger | TBD | TBD | same, report time minus 03:30 UTC |
-| Container image size (compressed, in ECR) | TBD | TBD | `aws ecr describe-images` (`imageSizeInBytes`, latest image) |
+| Container image size (compressed, in ECR) | 259.5 MB (272,120,310 bytes, tag 2906db5) | 2026-12-23 | `aws ecr describe-images` (`imageSizeInBytes`, latest image) |
 
 ## Detection (synthetic data, no AWS)
 
-30-day histories, 5 services, ±8% daily noise; spike added to one random service on
-the last day. Method: `python scripts/metrics/detection_eval.py --trials 100 --seed 42`.
+30-day histories, 5 services, ±8% daily noise; the change is applied on the last day.
+Spikes add a dollar amount to one random service; "caught" means that exact service
+was flagged. Both detectors ignore increases under $0.50 a day by design (the alert
+floor). Method: `python scripts/metrics/detection_eval.py --trials 100 --seed 42`.
 
 | Last-day change | z-score | Isolation Forest | Either |
 |---|---|---|---|
-| +$0.50 on one service | TBD | TBD | TBD |
-| +$1.00 on one service | TBD | TBD | TBD |
-| +$2.00 on one service | TBD | TBD | TBD |
-| +$5.00 on one service | TBD | TBD | TBD |
-| Every service ×1.6 | TBD | TBD | TBD |
-| Normal day (false alarms) | TBD | TBD | TBD |
+| +$0.50 on one service | 50/100 | 74/100 | 75/100 |
+| +$1.00 on one service | 100/100 | 100/100 | 100/100 |
+| +$2.00 on one service | 100/100 | 100/100 | 100/100 |
+| +$5.00 on one service | 100/100 | 100/100 | 100/100 |
+| Every service ×1.6 | 100/100 | 100/100 | 100/100 |
+| Normal day (false alarms) | 0/100 | 0/100 | 0/100 |
 
-Date measured: TBD
+Date measured: 2026-12-23
+
+Summary: all 400 synthetic anomalies of $1/day or more were caught by both detectors,
+with 0 false alarms in 100 normal days. At the $0.50 floor the detectors disagree
+(z-score 50%, Isolation Forest 74%), because noise moves a spike just above or below
+the threshold.
 
 ## LLM verdict (Bedrock Nova Lite)
 
 | Metric | Value | Date | Method |
 |---|---|---|---|
-| Valid JSON verdicts | TBD | TBD | `scripts/metrics/llm_benchmark.py --n 10` (Pydantic passed) |
-| Latency per verdict (median, wall clock) | TBD | TBD | same |
-| Tokens per verdict (average) | TBD in + TBD out | TBD | same, Converse `usage` |
-| Cost per verdict | TBD | TBD | same, tokens × Bedrock on-demand price for Nova Lite (price used: TBD in / TBD out per 1M tokens) |
-| Local end to end: cost file → anomaly → Bedrock verdict → Slack alert | TBD | TBD | `time` on `run_local.py ... --slack` with `LLM_PROVIDER=bedrock` (synthetic spike) |
+| Valid JSON verdicts | 10/10 | 2026-12-23 | `scripts/metrics/llm_benchmark.py --n 10` (Pydantic passed) |
+| Latency per verdict (median, wall clock) | 731 ms (max 886 ms; Bedrock-reported median 677 ms) | 2026-12-23 | same |
+| Tokens per verdict (average) | 397 in + 86 out | 2026-12-23 | same, Converse `usage` |
+| Cost per verdict | $0.000053 (about $0.05 per 1,000 verdicts) | 2026-12-23 | same, at Nova Lite Geo cross-region / in-region, Asia Pacific (Mumbai), Standard tier: $0.071 in / $0.284 out per 1M tokens (Bedrock pricing page, checked 2026-12-23) |
+| Local end to end: cost file → anomaly → Bedrock verdict → Slack alert | 3.2 s (synthetic spike, local run) | 2026-12-23 | `time` on `LLM_PROVIDER=bedrock python scripts/run_local.py data/fake/daily_costs_spike.json --slack` |
 
 ## Cost of running the project
 
 | Metric | Value | Date | Method |
 |---|---|---|---|
-| Tagged resources, month to date (`Project = cloudguard-ai`) | TBD | TBD | Billing console → Cost Explorer, filter Tag Project, group by Service (console, not API) |
-| Whole account, month to date (upper bound) | TBD | TBD | Billing console → Bills |
+| Tagged resources, December 2026 (`Project = cloudguard-ai`) | TBD | TBD | Billing console → Cost Explorer, filter Tag Project, group by Service (console, not API). Cost allocation tag activated 2026-12-23, so earlier days aren't counted |
+| Whole account, December 2026 (upper bound) | TBD | TBD | Billing console → Bills |
 
 Notes: some costs can't carry the project tag (Cost Explorer API calls, Bedrock
 on-demand tokens), so the whole-account figure is the honest upper bound.
