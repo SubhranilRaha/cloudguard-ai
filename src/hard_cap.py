@@ -129,7 +129,7 @@ def lambda_handler(event, context, clients=None):
     if secret_id:
         slack = get_secret_json(secret_id)
         icon = ":rotating_light:" if enforce else ":test_tube:"
-        text = f"{icon} *Hard cap ({mode})* for {item.get('service')} ({item.get('date')}):\n" + "\n".join(f"• {l}" for l in lines)
+        text = f"{icon} *Hard cap ({mode})* for {item.get('service')} ({item.get('date')}):\n" + "\n".join(f"• {line}" for line in lines)
         post_message(slack["bot_token"], slack["channel_id"], {"text": text})
 
     return {"status": "ok", "mode": mode, "result": lines}

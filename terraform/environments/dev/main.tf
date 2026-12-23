@@ -272,7 +272,7 @@ module "slack_actions" {
   timeout     = 10 # Slack expects an answer within 3 seconds
 
   environment_variables = {
-    SLACK_SECRET_ID = aws_secretsmanager_secret.slack.name
+    SLACK_SECRET_ID   = aws_secretsmanager_secret.slack.name
     SLACK_APPROVERS   = var.slack_approvers
     APPROVALS_TABLE   = aws_dynamodb_table.approvals.name
     HARD_CAP_FUNCTION = module.hard_cap.function_name

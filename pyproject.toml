@@ -8,3 +8,12 @@ requires-python = ">=3.12"
 # Let tests import src/ modules (detection, transform) and tests/ helpers (fake_data)
 pythonpath = ["src", "tests"]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["src", "tests"]   # so imports of our own modules sort as first-party
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]   # pycodestyle, pyflakes, warnings, import order, bugbear
+ignore = ["E501"]                    # long prompt strings and test data read better unwrapped

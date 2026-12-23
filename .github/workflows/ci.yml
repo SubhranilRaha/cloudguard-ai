@@ -1,0 +1,204 @@
+# CI for CloudGuard AI: runs on every pull request to main and on every push to main.
+#   python     ruff lint + pytest (all AWS calls are faked, so no credentials)
+#   terraform  fmt, validate, tflint, checkov (static: no credentials)
+#   plan       terraform plan for dev, on pull requests only, with a READ-ONLY role
+#              assumed through GitHub OIDC (no AWS keys stored in GitHub)
+#   deploy     on a merge to main: after a reviewer approves the "production"
+#              environment, build and push the image, plan, apply, smoke test
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Least privilege by default; the plan job asks for the OIDC token itself
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older run
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TF_VERSION: "1.17.2" # set to your local `terraform version` (state written by a newer one can't be read by an older one)
+  TF_IN_AUTOMATION: "true"
+
+jobs:
+  python:
+    name: Python lint and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12" # same as the Lambda image
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Lint (ruff)
+        run: ruff check src tests scripts
+
+      - name: Tests (pytest)
+        run: pytest -q
+
+  terraform:
+    name: Terraform fmt, validate, tflint, checkov
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Format check
+        run: terraform fmt -check -recursive terraform
+
+      - name: Validate every root (no backend, no credentials)
+        run: |
+          for dir in terraform/bootstrap terraform/environments/dev terraform/ci; do
+            echo "::group::$dir"
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+            echo "::endgroup::"
+          done
+
+      - uses: terraform-linters/setup-tflint@v4
+
+      - name: tflint
+        run: |
+          tflint --init
+          tflint --recursive --config "$GITHUB_WORKSPACE/.tflint.hcl"
+
+      - name: checkov (security scan; reports only for now)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: terraform
+          framework: terraform
+          quiet: true       # list failed checks only
+          soft_fail: true   # don't block yet: findings are reviewed and fixed or skipped with a reason
+
+  plan:
+    name: Terraform plan (dev)
+    # Pull requests from this repo only: forks get no OIDC token or secrets
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: [python, terraform]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # lets the job ask GitHub for an OIDC token to exchange for AWS credentials
+    defaults:
+      run:
+        working-directory: terraform/environments/dev
+    env:
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }} # a secret, so the account ID isn't in this file
+          role-session-name: gha-plan-${{ github.run_id }}
+          aws-region: ap-south-1
+          mask-aws-account-id: true # hide the account ID wherever it appears in later logs
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Init
+        run: terraform init -input=false
+
+      # The full plan prints ARNs (with the account ID) and logs are public on a
+      # public repo, so only the summary and the list of changed resources are shown.
+      # -lock=false: a plan writes nothing, and the role can't write the lock file.
+      - name: Plan (summary only)
+        run: |
+          if ! terraform plan -input=false -lock=false -no-color \
+                 -var "image_tag=${HEAD_SHA::7}" -out=tfplan > plan.log 2>&1; then
+            echo "Plan failed. Last lines (account IDs masked):"
+            tail -n 25 plan.log | sed -E 's/[0-9]{12}/************/g'
+            exit 1
+          fi
+          {
+            echo "### Terraform plan: dev"
+            echo '```'
+            terraform show -no-color tfplan | grep -E '^  # ' | sed -E 's/[0-9]{12}/************/g' || true
+            terraform show -no-color tfplan | grep -E '^(Plan:|No changes)' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          terraform show -no-color tfplan | grep -E '^(Plan:|No changes)' || true
+
+  deploy:
+    name: Deploy to dev (image, plan, apply, smoke test)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [python, terraform]
+    runs-on: ubuntu-24.04-arm # native arm64, the Lambda's architecture: no emulation needed
+    environment: production   # waits for a required reviewer; also part of the OIDC subject
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false # never stop an apply halfway
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-deploy-${{ github.run_id }}
+          aws-region: ap-south-1
+          mask-aws-account-id: true
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Init
+        run: terraform -chdir=terraform/environments/dev init -input=false
+
+      # Same script as on the Mac: tags the image with the commit SHA, skips the
+      # build if that image is already in ECR (tags are immutable)
+      - name: Build and push the image
+        id: image
+        run: |
+          bash scripts/build_and_push.sh | tee build.log
+          echo "tag=$(grep '^TAG=' build.log | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Plan
+        working-directory: terraform/environments/dev
+        run: |
+          terraform plan -input=false -no-color -var "image_tag=${{ steps.image.outputs.tag }}" -out=tfplan > plan.log 2>&1 \
+            || { tail -n 25 plan.log; exit 1; }
+          terraform show -no-color tfplan | grep -E '^  # |^(Plan:|No changes)' || true
+
+      # Applies exactly the plan above, nothing newer
+      - name: Apply
+        working-directory: terraform/environments/dev
+        run: |
+          terraform apply -input=false -no-color tfplan > apply.log 2>&1 || { tail -n 25 apply.log; exit 1; }
+          grep -E '^Apply complete' apply.log
+
+      # The new image must start, read its secret and reach Slack (no Cost Explorer call)
+      - name: Smoke test
+        run: |
+          aws lambda invoke --function-name cloudguard-ai-dev-cost-pull \
+            --cli-binary-format raw-in-base64-out --payload '{"action":"slack_test"}' out.json > /dev/null
+          cat out.json
+          grep -q '"status": "ok"' out.json
+          {
+            echo "### Deployed"
+            echo "Image tag: \`${{ steps.image.outputs.tag }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

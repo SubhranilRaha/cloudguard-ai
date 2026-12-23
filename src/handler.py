@@ -27,9 +27,9 @@ from datetime import date
 
 import boto3
 
-from cost_pull import fetch_cost_by_service, get_estimated_charges
 from app_secrets import get_secret_json
 from approvals import PENDING, ApprovalStore
+from cost_pull import fetch_cost_by_service, get_estimated_charges
 from pipeline import analyse
 from slack_notify import ACTIONS_NEEDING_APPROVAL, build_message, notify_anomalies, post_message
 from transform import flatten
