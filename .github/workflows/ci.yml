@@ -3,6 +3,8 @@
 #   terraform  fmt, validate, tflint, checkov (static: no credentials)
 #   plan       terraform plan for dev, on pull requests only, with a READ-ONLY role
 #              assumed through GitHub OIDC (no AWS keys stored in GitHub)
+#   deploy     on a merge to main: after a reviewer approves the "production"
+#              environment, build and push the image, plan, apply, smoke test
 name: CI
 
 on:
@@ -21,7 +23,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TF_VERSION: "1.17.2" 
+  TF_VERSION: "1.17.2" # set to your local `terraform version` (state written by a newer one can't be read by an older one)
   TF_IN_AUTOMATION: "true"
 
 jobs:
@@ -105,6 +107,7 @@ jobs:
           role-to-assume: ${{ secrets.AWS_PLAN_ROLE_ARN }} # a secret, so the account ID isn't in this file
           role-session-name: gha-plan-${{ github.run_id }}
           aws-region: ap-south-1
+          mask-aws-account-id: true # hide the account ID wherever it appears in later logs
 
       - uses: hashicorp/setup-terraform@v3
         with:
@@ -133,3 +136,69 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           terraform show -no-color tfplan | grep -E '^(Plan:|No changes)' || true
+
+  deploy:
+    name: Deploy to dev (image, plan, apply, smoke test)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [python, terraform]
+    runs-on: ubuntu-24.04-arm # native arm64, the Lambda's architecture: no emulation needed
+    environment: production   # waits for a required reviewer; also part of the OIDC subject
+    concurrency:
+      group: deploy-dev
+      cancel-in-progress: false # never stop an apply halfway
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: gha-deploy-${{ github.run_id }}
+          aws-region: ap-south-1
+          mask-aws-account-id: true
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: Init
+        run: terraform -chdir=terraform/environments/dev init -input=false
+
+      # Same script as on the Mac: tags the image with the commit SHA, skips the
+      # build if that image is already in ECR (tags are immutable)
+      - name: Build and push the image
+        id: image
+        run: |
+          bash scripts/build_and_push.sh | tee build.log
+          echo "tag=$(grep '^TAG=' build.log | cut -d= -f2)" >> "$GITHUB_OUTPUT"
+
+      - name: Plan
+        working-directory: terraform/environments/dev
+        run: |
+          terraform plan -input=false -no-color -var "image_tag=${{ steps.image.outputs.tag }}" -out=tfplan > plan.log 2>&1 \
+            || { tail -n 25 plan.log; exit 1; }
+          terraform show -no-color tfplan | grep -E '^  # |^(Plan:|No changes)' || true
+
+      # Applies exactly the plan above, nothing newer
+      - name: Apply
+        working-directory: terraform/environments/dev
+        run: |
+          terraform apply -input=false -no-color tfplan > apply.log 2>&1 || { tail -n 25 apply.log; exit 1; }
+          grep -E '^Apply complete' apply.log
+
+      # The new image must start, read its secret and reach Slack (no Cost Explorer call)
+      - name: Smoke test
+        run: |
+          aws lambda invoke --function-name cloudguard-ai-dev-cost-pull \
+            --cli-binary-format raw-in-base64-out --payload '{"action":"slack_test"}' out.json > /dev/null
+          cat out.json
+          grep -q '"status": "ok"' out.json
+          {
+            echo "### Deployed"
+            echo "Image tag: \`${{ steps.image.outputs.tag }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
