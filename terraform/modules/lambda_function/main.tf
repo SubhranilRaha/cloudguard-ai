@@ -56,7 +56,7 @@ resource "aws_lambda_function" "this" {
     log_format            = "JSON"
     log_group             = aws_cloudwatch_log_group.this.name
     application_log_level = var.log_level
-    system_log_level      = "WARN"
+    system_log_level      = var.system_log_level # INFO keeps platform.report: duration, memory, cold-start init
   }
 
   # Make sure the log group exists before the function can write to it
